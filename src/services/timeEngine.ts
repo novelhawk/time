@@ -49,7 +49,6 @@ export interface ResolvedTimeEntry {
 
 export interface SearchResponse {
   parsed_expression_summary?: string | null;
-  is_ambiguous: boolean;
   results: ResolvedTimeEntry[];
 }
 
@@ -124,18 +123,16 @@ export function search_time_query(
   if (!isReady()) {
     return {
       parsed_expression_summary: null,
-      is_ambiguous: false,
       results: [],
     };
   }
   try {
     const res = wasm_search_time_query(query, referenceEpochMs, localTz);
-    return (res as SearchResponse) || { parsed_expression_summary: null, is_ambiguous: false, results: [] };
+    return (res as SearchResponse) || { parsed_expression_summary: null, results: [] };
   } catch (err) {
     console.error('search_time_query error:', err);
     return {
       parsed_expression_summary: null,
-      is_ambiguous: false,
       results: [],
     };
   }

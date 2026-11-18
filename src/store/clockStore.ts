@@ -223,11 +223,9 @@ const {
   const [clocksStore, setClocksStore] = createStore<{ list: ResolvedTimeEntry[] }>({ list: [] });
   const [searchStore, setSearchStore] = createStore<{
     summary: string | null;
-    isAmbiguous: boolean;
     results: ResolvedTimeEntry[];
   }>({
     summary: null,
-    isAmbiguous: false,
     results: [],
   });
 
@@ -245,7 +243,7 @@ const {
 
   createComputed(() => {
     if (!isTimeEngineReady()) {
-      setSearchStore({ summary: null, isAmbiguous: false, results: [] });
+      setSearchStore({ summary: null, results: [] });
       return;
     }
     const q = searchQuery().trim();
@@ -253,7 +251,6 @@ const {
     const tz = localTz();
     const resp = search_time_query(q, currentNow, tz);
     setSearchStore('summary', resp.parsed_expression_summary ?? null);
-    setSearchStore('isAmbiguous', resp.is_ambiguous);
     setSearchStore('results', reconcile(resp.results, { key: 'id' }));
   });
 
@@ -261,7 +258,6 @@ const {
   const searchResults = () => searchStore.results;
   const searchResponse = (): SearchResponse => ({
     parsed_expression_summary: searchStore.summary,
-    is_ambiguous: searchStore.isAmbiguous,
     results: searchStore.results,
   });
 

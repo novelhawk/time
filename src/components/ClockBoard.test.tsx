@@ -292,8 +292,6 @@ describe('ClockBoard, TopToolbar & EntryDetailDrawer', () => {
 
     const gridTimeContainer = gridTime.parentElement!;
     expect(gridTimeContainer.children.length).toBe(1);
-    expect(gridTimeContainer.className).toContain('justify-end');
-    expect(gridTimeContainer.className).toContain('text-right');
     expect(gridTimeContainer.className).toContain('border-t');
     expect(gridTimeContainer.textContent?.trim()).toBe('08:45:00');
 

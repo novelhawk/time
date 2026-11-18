@@ -47,6 +47,5 @@ pub struct ResolvedTimeEntry {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SearchResponse {
     pub parsed_expression_summary: Option<String>,
-    pub is_ambiguous: bool,
     pub results: Vec<ResolvedTimeEntry>,
 }

@@ -208,7 +208,6 @@ describe('SmartOmnibox', () => {
     const novTimestamp = 1731099600000; // Nov 8, 2024 (Rome is UTC+1 / CET)
     const resp = search_time_query('Local + 5', novTimestamp, 'Europe/Rome');
 
-    expect(resp.is_ambiguous).toBe(false);
     expect(resp.results.length).toBeGreaterThan(0);
 
     // Every returned entry must be GMT+6 (21600s), never GMT+5 (18000s)
@@ -216,5 +215,42 @@ describe('SmartOmnibox', () => {
       expect(r.offset_seconds).toBe(6 * 3600);
       expect(r.gmt_offset_str).toBe('GMT+6');
     }
+  });
+
+  it('aggregates PT and PST into a single card and does not show ambiguous query badge', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    render(() => <SmartOmnibox />, container);
+
+    const input = container.querySelector('input')!;
+    input.focus();
+
+    // 1. Test "PT" query
+    setSearchQuery('PT');
+    const ptResults = searchResults();
+    expect(ptResults.length).toBeGreaterThan(0);
+    expect(ptResults[0].id).toBe('abbr:PT');
+    expect(ptResults[0].primary_label).toBe('PT / PST');
+    expect(ptResults[0].subtitle_context).toContain('Pacific Time');
+
+    // Confirm "Ambiguous Query" badge is NOT rendered
+    expect(container.textContent).not.toContain('Ambiguous Query');
+
+    // 2. Test "PST" query
+    setSearchQuery('PST');
+    const pstResults = searchResults();
+    expect(pstResults.length).toBeGreaterThan(0);
+    expect(pstResults[0].id).toBe('abbr:PT');
+    expect(pstResults[0].primary_label).toBe('PT / PST');
+
+    // Disambiguated Pakistan Standard Time is also present
+    const hasPakistan = pstResults.some(r => r.id === 'iana:Asia/Karachi');
+    expect(hasPakistan).toBe(true);
+
+    // Confirm "Ambiguous Query" badge is NOT rendered
+    expect(container.textContent).not.toContain('Ambiguous Query');
+
+    setSearchQuery('');
+    container.remove();
   });
 });

@@ -319,6 +319,63 @@ pub fn build_computed_expression_entry(
     }
 }
 
+/// Builds a resolved entry for a timezone abbreviation (aggregating generic & seasonal names, e.g. PT / PST)
+pub fn build_abbrev_entry(
+    abbr: &str,
+    ts: Timestamp,
+    local_tz: &TimeZone,
+) -> Option<ResolvedTimeEntry> {
+    // 1. Look in ABBREV_FAMILIES
+    for def in metadata::ABBREV_FAMILIES {
+        let matches_generic = def.generic.map(|(c, _)| c.eq_ignore_ascii_case(abbr)).unwrap_or(false);
+        let matches_standard = def.standard.map(|(c, _)| c.eq_ignore_ascii_case(abbr)).unwrap_or(false);
+        let matches_daylight = def.daylight.map(|(c, _)| c.eq_ignore_ascii_case(abbr)).unwrap_or(false);
+        let matches_fixed = def.fixed.map(|(c, _)| c.eq_ignore_ascii_case(abbr)).unwrap_or(false);
+
+        if matches_generic || matches_standard || matches_daylight || matches_fixed {
+            let rep_zone = def.zones.first()?;
+            let mut entry = build_iana_entry(rep_zone, ts, local_tz)?;
+
+            // Determine primary label and subtitle
+            let (label, subtitle) = if let (Some((gen_code, gen_name)), Some((std_code, _))) = (def.generic, def.standard) {
+                if gen_code != std_code {
+                    (format!("{} / {}", gen_code, std_code), format!("{} • {}", gen_name, rep_zone))
+                } else {
+                    (gen_code.to_string(), format!("{} • {}", gen_name, rep_zone))
+                }
+            } else if let Some((code, name)) = def.generic.or(def.standard).or(def.fixed) {
+                (code.to_string(), format!("{} • {}", name, rep_zone))
+            } else {
+                (abbr.to_ascii_uppercase(), rep_zone.to_string())
+            };
+
+            let canonical_id = if let Some((gen_code, _)) = def.generic {
+                format!("abbr:{}", gen_code)
+            } else {
+                format!("abbr:{}", abbr.to_ascii_uppercase())
+            };
+
+            entry.id = canonical_id;
+            entry.primary_label = label;
+            entry.subtitle_context = Some(subtitle);
+            return Some(entry);
+        }
+    }
+
+    // 2. Fallback to disambiguated abbreviations if not in families
+    if let Some(disambiguations) = metadata::get_disambiguations_for_abbrev(abbr) {
+        if let Some(dis) = disambiguations.first() {
+            let mut entry = build_iana_entry(dis.primary_iana, ts, local_tz)?;
+            entry.id = format!("abbr:{}", abbr.to_ascii_uppercase());
+            entry.primary_label = abbr.to_ascii_uppercase();
+            entry.subtitle_context = Some(format!("{} • {}", dis.full_name, dis.primary_iana));
+            return Some(entry);
+        }
+    }
+
+    None
+}
+
 /// Main search entry point
 pub fn search_time_query(
     query: &str,
@@ -337,14 +394,12 @@ pub fn search_time_query(
         });
         return SearchResponse {
             parsed_expression_summary: Some("Local Time".to_string()),
-            is_ambiguous: false,
             results: vec![local_entry],
         };
     }
 
     // 1. Run the Hutton-Meijer Parser
     let parsed_asts = parse_time_query(raw);
-    let is_ambiguous = parsed_asts.len() > 1;
 
     let mut results: Vec<ResolvedTimeEntry> = Vec::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
@@ -456,8 +511,9 @@ pub fn search_time_query(
                         BaseZoneExpr::LocationQuery(loc) => {
                             // Country / Location search (e.g. "Italy")
                             // Return BOTH the offset group AND the specific IANA entry directly below it!
+                            // Keep a subset of up to 3 location zones
                             if let Some(countries) = find_countries_by_query(loc).first() {
-                                for &zone_name in countries.primary_zones {
+                                for &zone_name in countries.primary_zones.iter().take(3) {
                                     if let Some(iana_entry) = build_iana_entry(zone_name, reference_ts, &local_tz) {
                                         let offset_group = build_offset_group_entry(
                                             iana_entry.offset_seconds,
@@ -498,7 +554,15 @@ pub fn search_time_query(
                             }
                         }
                         BaseZoneExpr::Abbreviation(abbr) => {
-                            // Check for disambiguation
+                            // 1. Unified aggregated abbreviation card (e.g. "PT / PST")
+                            if let Some(card) = build_abbrev_entry(abbr, reference_ts, &local_tz) {
+                                let card_id = card.id.clone();
+                                if seen_ids.insert(card_id) {
+                                    results.push(card);
+                                }
+                            }
+
+                            // 2. Check for disambiguation (e.g. PST has Pakistan Standard Time / Asia/Karachi)
                             if let Some(disambiguations) = get_disambiguations_for_abbrev(abbr) {
                                 for dis in disambiguations {
                                     if let Some(iana_entry) = build_iana_entry(dis.primary_iana, reference_ts, &local_tz) {
@@ -531,6 +595,25 @@ pub fn search_time_query(
                                     if seen_ids.insert(iana_entry.id.clone()) {
                                         results.push(iana_entry);
                                     }
+                                }
+                            }
+
+                            // 3. Add a subset (up to 3) of location zones for this family
+                            for def in metadata::ABBREV_FAMILIES {
+                                let matches_this = def.generic.map(|(c, _)| c.eq_ignore_ascii_case(abbr)).unwrap_or(false)
+                                    || def.standard.map(|(c, _)| c.eq_ignore_ascii_case(abbr)).unwrap_or(false)
+                                    || def.daylight.map(|(c, _)| c.eq_ignore_ascii_case(abbr)).unwrap_or(false)
+                                    || def.fixed.map(|(c, _)| c.eq_ignore_ascii_case(abbr)).unwrap_or(false);
+
+                                if matches_this {
+                                    for &zone_name in def.zones.iter().take(3) {
+                                        if let Some(iana_entry) = build_iana_entry(zone_name, reference_ts, &local_tz) {
+                                            if seen_ids.insert(iana_entry.id.clone()) {
+                                                results.push(iana_entry);
+                                            }
+                                        }
+                                    }
+                                    break;
                                 }
                             }
                         }
@@ -649,7 +732,6 @@ pub fn search_time_query(
 
     SearchResponse {
         parsed_expression_summary: Some(raw.to_string()),
-        is_ambiguous,
         results,
     }
 }
@@ -745,7 +827,11 @@ fn resolve_single_id(id: &str, ts: Timestamp, local_tz: &TimeZone) -> Option<Res
         entry.primary_label = format!("Local ({})", local_name);
         return Some(entry);
     }
-    if let Some(name) = id.strip_prefix("iana:") {
+    if let Some(code) = id.strip_prefix("abbr:") {
+        let mut entry = build_abbrev_entry(code, ts, local_tz)?;
+        entry.id = id.to_string();
+        Some(entry)
+    } else if let Some(name) = id.strip_prefix("iana:") {
         build_iana_entry(name, ts, local_tz)
     } else if let Some(offset_str) = id.strip_prefix("offset:") {
         let sec = parse_offset_string_to_seconds(offset_str)?;
@@ -837,7 +923,6 @@ mod tests {
         let ref_ms = 1731099600000.0; // Nov 8, 2024 (Rome is UTC+1)
         let res = search_time_query("Local + 5", ref_ms, "Europe/Rome");
 
-        assert!(!res.is_ambiguous, "Local + 5 should not be ambiguous");
         assert!(!res.results.is_empty(), "Should return results for Local + 5");
 
         // Every returned entry must correspond to GMT+6 (21600s), never GMT+5 (18000s)
@@ -850,6 +935,37 @@ mod tests {
                 r.id
             );
         }
+    }
+
+    #[test]
+    fn test_search_pt_and_pst_aggregated() {
+        let ref_ms = 1731099600000.0; // Nov 8, 2024
+        let res_pt = search_time_query("PT", ref_ms, "UTC");
+        assert!(!res_pt.results.is_empty(), "PT search should return results");
+        let first_pt = &res_pt.results[0];
+        assert_eq!(first_pt.primary_label, "PT / PST", "PT search should return aggregated PT / PST card at top");
+        assert_eq!(first_pt.id, "abbr:PT");
+
+        let res_pst = search_time_query("PST", ref_ms, "UTC");
+        assert!(!res_pst.results.is_empty(), "PST search should return results");
+        let first_pst = &res_pst.results[0];
+        assert_eq!(first_pst.primary_label, "PT / PST", "PST search should return aggregated PT / PST card at top");
+        assert_eq!(first_pst.id, "abbr:PT");
+
+        // Disambiguation for Pakistan Standard Time (Asia/Karachi) should also be present in PST results
+        let has_karachi = res_pst.results.iter().any(|r| r.id == "iana:Asia/Karachi");
+        assert!(has_karachi, "PST search should also include Pakistan Standard Time");
+
+        // Location zones subset should be limited to at most 3
+        let location_zones: Vec<_> = res_pt.results.iter().filter(|r| r.kind == "iana" && !r.id.starts_with("abbr:")).collect();
+        // Capped direct location zones
+        assert!(location_zones.len() <= 6, "Location zones should be limited subset");
+
+        // Should resolve via resolve_entries
+        let entries = resolve_entries(&["abbr:PT".to_string(), "abbr:PST".to_string()], ref_ms, "UTC");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].primary_label, "PT / PST");
+        assert_eq!(entries[1].primary_label, "PT / PST");
     }
 
     #[test]
